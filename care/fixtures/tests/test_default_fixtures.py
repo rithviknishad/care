@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import requests
 from django.core.management import CommandError, call_command
-from django.db.models import Count, F
+from django.db.models import Count, F, Q
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
@@ -29,6 +29,7 @@ from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.notes import NoteMessage
 from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
+from care.emr.models.organization import FacilityOrganizationUser
 from care.emr.models.patient import Patient
 from care.emr.models.payment_reconciliation import PaymentReconciliation
 from care.emr.models.procedure import Procedure
@@ -49,6 +50,7 @@ from care.fixtures.constants import INVENTORY_ITEMS, LAB_ANALYTES
 from care.fixtures.context import care_fixture_context
 from care.fixtures.scripts.cohort import cohort_options, stable_id
 from care.fixtures.scripts.default_fixtures import create_foundation
+from care.fixtures.scripts.network import SPECIALISTS
 from care.users.models import User
 
 STOCK_LAB_ACTIVITIES = (
@@ -198,7 +200,12 @@ class DefaultFixtureUpgradeTests(TestCase):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ))
-        for variable in ("CARE_DEMO_PATIENTS", "CARE_DEMO_DATE", "CARE_DEMO_FILES"):
+        for variable in (
+            "CARE_DEMO_PATIENTS",
+            "CARE_DEMO_DATE",
+            "CARE_DEMO_FILES",
+            "CARE_FIXTURE_STAFF_PASSWORD",
+        ):
             os.environ.pop(variable, None)
 
     def test_incompatible_demo_cohorts_are_preserved(self):
@@ -364,6 +371,7 @@ class DefaultFixtureUpgradeTests(TestCase):
     ):
         self.assert_presenter_workspace_belongs_to_the_doctor(admin)
         self.assert_booking_reminder_is_scoped_to_the_clinic(clinic)
+        self.assert_named_staff_accounts(None)
         # Earlier previews of this cohort personalised admin's encounter pages and
         # showed the booking reminder in every facility. Replay moves both rows.
         WorkSpaceUserDefault.objects.filter(
@@ -372,9 +380,12 @@ class DefaultFixtureUpgradeTests(TestCase):
         Action.objects.filter(
             external_id=stable_id("emr.Action", "appointment-check-in-reminder")
         ).update(facility=None)
-        self.assert_replay_keeps_public_ids(clinic, secondary, referral)
+        # A later run can opt in to sign-in for the named staff.
+        with patch.dict(os.environ, CARE_FIXTURE_STAFF_PASSWORD="fixture-staff-login"):
+            self.assert_replay_keeps_public_ids(clinic, secondary, referral)
         self.assert_presenter_workspace_belongs_to_the_doctor(admin)
         self.assert_booking_reminder_is_scoped_to_the_clinic(clinic)
+        self.assert_named_staff_accounts("fixture-staff-login")
 
     def assert_presenter_workspace_belongs_to_the_doctor(self, admin):
         self.assertFalse(WorkSpaceUserDefault.objects.filter(user=admin).exists())
@@ -389,6 +400,28 @@ class DefaultFixtureUpgradeTests(TestCase):
         reminder = Action.objects.get(action_context="APPOINTMENT")
         self.assertEqual(reminder.name, "Confirm contact preference")
         self.assertEqual(reminder.facility, clinic)
+
+    def assert_named_staff_accounts(self, password):
+        named = User.objects.filter(
+            Q(username__in=[row[0] for rows in SPECIALISTS for row in rows])
+            | Q(username__startswith="care-fixture-staff-")
+        )
+        self.assertEqual(named.count(), 36)
+        for user in named:
+            with self.subTest(user=user.username):
+                if password:
+                    self.assertTrue(user.check_password(password))
+                else:
+                    self.assertFalse(user.has_usable_password())
+        service = User.objects.get(username="care-fixture-integration")
+        self.assertFalse(service.has_usable_password())
+        pharmacists = FacilityOrganizationUser.objects.filter(
+            user__username__startswith="care-pharm-"
+        )
+        self.assertEqual(
+            sorted(pharmacists.values_list("role__name", flat=True)),
+            ["Pharmacist"] * 3,
+        )
 
     @staticmethod
     def set_legacy_device_names(facility):
