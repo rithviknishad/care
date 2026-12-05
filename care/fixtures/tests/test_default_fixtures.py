@@ -14,6 +14,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from care.emr.models.account import Account
+from care.emr.models.action import Action
 from care.emr.models.activity_definition import ActivityDefinition
 from care.emr.models.allergy_intolerance import AllergyIntolerance
 from care.emr.models.charge_item import ChargeItem
@@ -362,13 +363,18 @@ class DefaultFixtureUpgradeTests(TestCase):
         self, admin, clinic, secondary, referral
     ):
         self.assert_presenter_workspace_belongs_to_the_doctor(admin)
-        # Earlier previews of this cohort personalised admin's encounter pages.
-        # Replay moves the row to the walkthrough doctor.
+        self.assert_booking_reminder_is_scoped_to_the_clinic(clinic)
+        # Earlier previews of this cohort personalised admin's encounter pages and
+        # showed the booking reminder in every facility. Replay moves both rows.
         WorkSpaceUserDefault.objects.filter(
             external_id=stable_id("emr.WorkSpaceUserDefault", "presenter-workspace")
         ).update(user=admin)
+        Action.objects.filter(
+            external_id=stable_id("emr.Action", "appointment-check-in-reminder")
+        ).update(facility=None)
         self.assert_replay_keeps_public_ids(clinic, secondary, referral)
         self.assert_presenter_workspace_belongs_to_the_doctor(admin)
+        self.assert_booking_reminder_is_scoped_to_the_clinic(clinic)
 
     def assert_presenter_workspace_belongs_to_the_doctor(self, admin):
         self.assertFalse(WorkSpaceUserDefault.objects.filter(user=admin).exists())
@@ -378,6 +384,11 @@ class DefaultFixtureUpgradeTests(TestCase):
             (default.workspace.name, default.attribute, default.value),
             ("Visit and handover", "scope", "all"),
         )
+
+    def assert_booking_reminder_is_scoped_to_the_clinic(self, clinic):
+        reminder = Action.objects.get(action_context="APPOINTMENT")
+        self.assertEqual(reminder.name, "Confirm contact preference")
+        self.assertEqual(reminder.facility, clinic)
 
     @staticmethod
     def set_legacy_device_names(facility):
