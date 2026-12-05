@@ -35,6 +35,7 @@ from care.emr.models.questionnaire import Questionnaire
 from care.emr.models.referral import Referral
 from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.specimen import Specimen
+from care.emr.models.workspace import WorkSpaceUserDefault
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
 )
@@ -317,7 +318,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assert_occupied_wards()
         self.assert_safe_prescribing_and_clinic_day()
 
-        self.assert_replay_keeps_public_ids(clinic, secondary, referral)
+        self.assert_replay_updates_fixture_settings(admin, clinic, secondary, referral)
         self.assertEqual(stock_form.get().external_id, original_form_id)
         first_chart.refresh_from_db()
         self.assertEqual(first_chart.name, "Locally edited patient")
@@ -326,6 +327,27 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assertEqual(unrelated.name, "Unrelated local patient")
         admin.refresh_from_db()
         self.assertTrue(admin.check_password("changed-after-initial-fixtures"))
+
+    def assert_replay_updates_fixture_settings(
+        self, admin, clinic, secondary, referral
+    ):
+        self.assert_presenter_workspace_belongs_to_the_doctor(admin)
+        # Earlier previews of this cohort personalised admin's encounter pages.
+        # Replay moves the row to the walkthrough doctor.
+        WorkSpaceUserDefault.objects.filter(
+            external_id=stable_id("emr.WorkSpaceUserDefault", "presenter-workspace")
+        ).update(user=admin)
+        self.assert_replay_keeps_public_ids(clinic, secondary, referral)
+        self.assert_presenter_workspace_belongs_to_the_doctor(admin)
+
+    def assert_presenter_workspace_belongs_to_the_doctor(self, admin):
+        self.assertFalse(WorkSpaceUserDefault.objects.filter(user=admin).exists())
+        default = WorkSpaceUserDefault.objects.get()
+        self.assertEqual(default.user.username, "care-doctor")
+        self.assertEqual(
+            (default.workspace.name, default.attribute, default.value),
+            ("Visit and handover", "scope", "all"),
+        )
 
     @staticmethod
     def set_legacy_device_names(facility):
