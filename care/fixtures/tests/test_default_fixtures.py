@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import requests
 from django.core.management import CommandError, call_command
 from django.db.models import Count, F
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -36,10 +37,14 @@ from care.emr.models.referral import Referral
 from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.specimen import Specimen
 from care.emr.models.workspace import WorkSpaceUserDefault
+from care.emr.registries.care_valueset.care_valueset import validate_valueset
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
 )
+from care.emr.resources.common.coding import Coding
+from care.emr.resources.observation.valueset import CARE_UCUM_UNITS
 from care.facility.models.facility import Facility
+from care.fixtures.constants import INVENTORY_ITEMS, LAB_ANALYTES
 from care.fixtures.context import care_fixture_context
 from care.fixtures.scripts.cohort import cohort_options, stable_id
 from care.fixtures.scripts.default_fixtures import create_foundation
@@ -160,6 +165,31 @@ class CohortOptionsTests(SimpleTestCase):
                 self.assertRaisesMessage(CommandError, "different population or date"),
             ):
                 cohort_options(saved)
+
+
+class SeededUnitTests(TestCase):
+    def test_seeded_units_pass_the_api_valueset_check(self):
+        # The load skips valueset validation. The terminology server accepts only
+        # some UCUM annotations, so check the units an API edit sends back.
+        call_command("sync_valueset", stdout=StringIO())
+        units = [item["product_knowledge"]["base_unit"] for item in INVENTORY_ITEMS]
+        units += [
+            analyte.unit_coding()
+            for analytes in LAB_ANALYTES.values()
+            for analyte in analytes
+            if analyte.unit
+        ]
+        rejected = []
+        for unit in {unit["code"]: unit for unit in units}.values():
+            try:
+                validate_valueset(
+                    "unit", CARE_UCUM_UNITS.slug, Coding.model_validate(unit)
+                )
+            except requests.RequestException as error:
+                self.skipTest(f"The terminology server is unavailable: {error}")
+            except ValueError:
+                rejected.append(unit["code"])
+        self.assertEqual(rejected, [])
 
 
 @override_settings(DEBUG=True, IS_PRODUCTION=False)
@@ -484,7 +514,7 @@ class DefaultFixtureUpgradeTests(TestCase):
             ),
             lot_ids,
         )
-        self.assertEqual(antibiotic.base_unit["code"], "{capsule}")
+        self.assertEqual(antibiotic.base_unit["code"], "{Capsule}")
         self.assertEqual(antibiotic.definitional["dosage_form"]["code"], "420692007")
         self.assertTrue(antibiotic.names_cache)
         for site in Facility.objects.all():
